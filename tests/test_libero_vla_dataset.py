@@ -261,6 +261,52 @@ def test_state_only_returns_full_mapped_trajectory(tmp_path, monkeypatch):
     assert episode["action"][1, 10] == pytest.approx(0.0)
 
 
+def test_dataset_indexes_multiple_libero_suites(tmp_path, monkeypatch):
+    data_root = tmp_path / "hf_cache"
+    _write_synthetic_libero_file(data_root / "libero_10" / "SYNTHETIC_10_demo.hdf5")
+    _write_synthetic_libero_file(data_root / "libero_object" / "SYNTHETIC_object_demo.hdf5")
+    _write_synthetic_libero_file(data_root / "libero_spatial" / "SYNTHETIC_spatial_demo.hdf5")
+    _write_synthetic_libero_file(data_root / "libero_goal" / "SYNTHETIC_goal_demo.hdf5")
+    monkeypatch.chdir(RDT_ROOT)
+    monkeypatch.setenv("RDT_LIBERO_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("RDT_LIBERO_SUITES", "libero_10,libero_object,libero_spatial,libero_goal")
+
+    from data.libero_vla_dataset import LiberoVLADataset
+
+    dataset = LiberoVLADataset()
+    assert len(dataset) == 4
+    assert dataset.get_dataset_name() == "libero_10,libero_object,libero_spatial,libero_goal"
+    assert [record.suite for record in dataset.records] == [
+        "libero_10",
+        "libero_object",
+        "libero_spatial",
+        "libero_goal",
+    ]
+
+    sample = dataset.get_item(index=2, step_id=0)
+    assert sample["meta"]["dataset_name"] == "libero_spatial"
+    assert sample["state"].shape == (1, 128)
+    assert sample["actions"].shape == (64, 128)
+
+
+def test_dataset_accepts_future_libero_suite_names(tmp_path, monkeypatch):
+    data_root = tmp_path / "hf_cache"
+    _write_synthetic_libero_file(data_root / "libero_90" / "SYNTHETIC_90_demo.hdf5")
+    monkeypatch.chdir(RDT_ROOT)
+    monkeypatch.setenv("RDT_LIBERO_DATA_ROOT", str(data_root))
+    monkeypatch.setenv("RDT_LIBERO_SUITES", "libero_90")
+
+    from data.libero_vla_dataset import LiberoVLADataset
+
+    dataset = LiberoVLADataset()
+    assert len(dataset) == 1
+    assert dataset.get_dataset_name() == "libero_90"
+    sample = dataset.get_item(index=0, step_id=0)
+    assert sample["meta"]["dataset_name"] == "libero_90"
+    assert sample["state"].shape == (1, 128)
+    assert sample["actions"].shape == (64, 128)
+
+
 def test_hdf5_backend_switch_selects_libero(tmp_path, monkeypatch):
     _setup_env(tmp_path, monkeypatch)
     monkeypatch.setenv("RDT_HDF5_BACKEND", "libero")

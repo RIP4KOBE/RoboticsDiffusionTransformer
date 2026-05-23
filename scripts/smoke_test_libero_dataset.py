@@ -16,26 +16,24 @@ if str(RDT_ROOT) not in sys.path:
 os.chdir(RDT_ROOT)
 
 
-def _selected_suite(raw_suite):
+def _selected_suites(raw_suite):
     suites = [suite.strip() for suite in raw_suite.split(",") if suite.strip()]
-    if len(suites) != 1:
-        raise SystemExit(
-            "Consumer smoke test requires exactly one selected LIBERO suite; "
-            "got {!r}.".format(raw_suite)
-        )
-    return suites[0]
+    if not suites:
+        raise SystemExit("Smoke test requires at least one selected LIBERO suite.")
+    return suites
 
 
 def _require_consumer_stats(raw_suite):
-    selected_suite = _selected_suite(raw_suite)
+    selected_suites = _selected_suites(raw_suite)
     stats_path = RDT_ROOT / "configs" / "dataset_stat.json"
     with stats_path.open("r") as f:
         dataset_stat = json.load(f)
-    if selected_suite not in dataset_stat:
+    missing = [suite for suite in selected_suites if suite not in dataset_stat]
+    if missing:
         raise SystemExit(
-            "Consumer smoke test requires stats for suite {!r} in {}. "
-            "Run Task 6 to populate configs/dataset_stat.json before using --consumer.".format(
-                selected_suite,
+            "Consumer smoke test requires stats for suites {!r} in {}. "
+            "Run stats computation before using --consumer.".format(
+                missing,
                 stats_path,
             )
         )

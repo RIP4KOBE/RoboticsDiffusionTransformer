@@ -51,17 +51,19 @@ def _task_name_from_path(path):
     return stem[:-5] if stem.endswith("_demo") else stem
 
 
-def _suite_from_env():
-    raw = os.environ.get("RDT_LIBERO_SUITES", "libero_10")
+def _suites_from_raw(raw):
     suites = tuple(s.strip() for s in raw.split(",") if s.strip())
-    if len(suites) != 1:
-        raise ValueError(
-            "RDT_LIBERO_SUITES must contain exactly one suite for this fine-tuning backend. "
-            "Run separate stats/training jobs for libero_10 and libero_object."
-        )
-    if suites[0] not in LIBERO_SUITES:
-        raise ValueError("Unknown LIBERO suite: {}".format(suites[0]))
-    return suites[0]
+    if not suites:
+        raise ValueError("RDT_LIBERO_SUITES did not contain any suite names")
+    duplicates = sorted({suite for suite in suites if suites.count(suite) > 1})
+    if duplicates:
+        raise ValueError("Duplicate LIBERO suites: {}".format(duplicates))
+    return suites
+
+
+def _suites_from_env():
+    raw = os.environ.get("RDT_LIBERO_SUITES", "libero_10")
+    return _suites_from_raw(raw)
 
 
 def rotvec_to_ortho6d(rotvec):
@@ -141,7 +143,15 @@ def _controller_scale(raw_action_6d, controller_config):
 class LiberoVLADataset:
     def __init__(self, data_root=None, suite=None):
         self.data_root = data_root or os.environ.get("RDT_LIBERO_DATA_ROOT", DEFAULT_LIBERO_DATA_ROOT)
-        self.suite = suite or _suite_from_env()
+        if suite is None:
+            self.suites = _suites_from_env()
+        elif isinstance(suite, str):
+            self.suites = _suites_from_raw(suite)
+        else:
+            self.suites = tuple(str(s).strip() for s in suite if str(s).strip())
+            if not self.suites:
+                raise ValueError("No LIBERO suite names were provided")
+        self.suite = self.suites[0] if len(self.suites) == 1 else None
         with open("configs/base.yaml", "r") as f:
             config = yaml.safe_load(f)
         self.CHUNK_SIZE = int(config["common"]["action_chunk_size"])
@@ -152,15 +162,18 @@ class LiberoVLADataset:
         self.episode_sample_weights = lengths / lengths.sum()
 
     def _hdf5_files(self):
-        suite_dir = Path(self.data_root) / self.suite
-        files = sorted(suite_dir.glob("*.hdf5"))
-        if not files:
-            raise FileNotFoundError("No LIBERO HDF5 files found in {}".format(suite_dir))
-        return files
+        all_files = []
+        for suite in self.suites:
+            suite_dir = Path(self.data_root) / suite
+            files = sorted(suite_dir.glob("*.hdf5"))
+            if not files:
+                raise FileNotFoundError("No LIBERO HDF5 files found in {}".format(suite_dir))
+            all_files.extend((suite, file_path) for file_path in files)
+        return all_files
 
     def _build_index(self):
         records = []
-        for file_path in self._hdf5_files():
+        for suite, file_path in self._hdf5_files():
             with h5py.File(file_path, "r") as f:
                 data = f["data"]
                 problem_info = _json_attr(data, "problem_info")
@@ -178,7 +191,7 @@ class LiberoVLADataset:
                     records.append(
                         LiberoEpisodeRecord(
                             file_path=str(file_path),
-                            suite=self.suite,
+                            suite=suite,
                             task_name=_task_name_from_path(file_path),
                             demo_key=demo_key,
                             num_steps=num_steps,
@@ -188,14 +201,14 @@ class LiberoVLADataset:
                         )
                     )
         if not records:
-            raise RuntimeError("No LIBERO demos indexed from {}".format(Path(self.data_root) / self.suite))
+            raise RuntimeError("No LIBERO demos indexed from {}".format(self.data_root))
         return records
 
     def __len__(self):
         return len(self.records)
 
     def get_dataset_name(self):
-        return self.suite
+        return ",".join(self.suites)
 
     def build_state_indicator(self):
         indicator = np.zeros((self.STATE_DIM,), dtype=np.float32)
