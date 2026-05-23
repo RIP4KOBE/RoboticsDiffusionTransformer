@@ -316,6 +316,9 @@ class HDF5VLADataset:
                 "action": action
             }
 
+if os.environ.get("RDT_HDF5_BACKEND", "").lower() == "libero":
+    from data.libero_vla_dataset import LiberoVLADataset as HDF5VLADataset
+
 if __name__ == "__main__":
     ds = HDF5VLADataset()
     for i in range(len(ds)):
