@@ -4,6 +4,11 @@ set -euo pipefail
 export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-0}"
 export NCCL_DEBUG="${NCCL_DEBUG:-INFO}"
 export NCCL_NVLS_ENABLE="${NCCL_NVLS_ENABLE:-0}"
+export MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
+export MASTER_PORT="${MASTER_PORT:-29500}"
+export RANK="${RANK:-0}"
+export WORLD_SIZE="${WORLD_SIZE:-1}"
+export LOCAL_RANK="${LOCAL_RANK:-0}"
 
 export RDT_HDF5_BACKEND="${RDT_HDF5_BACKEND:-libero}"
 export RDT_LIBERO_DATA_ROOT="${RDT_LIBERO_DATA_ROOT:-/mnt/data/hf_cache/hub}"
@@ -23,6 +28,7 @@ SAMPLE_BATCH_SIZE="${SAMPLE_BATCH_SIZE:-2}"
 MAX_TRAIN_STEPS="${MAX_TRAIN_STEPS:-10}"
 CHECKPOINTING_PERIOD="${CHECKPOINTING_PERIOD:-1000}"
 SAMPLE_PERIOD="${SAMPLE_PERIOD:-5}"
+CHECKPOINTS_TOTAL_LIMIT="${CHECKPOINTS_TOTAL_LIMIT:-4}"
 GRADIENT_ACCUMULATION_STEPS="${GRADIENT_ACCUMULATION_STEPS:-1}"
 DATALOADER_NUM_WORKERS="${DATALOADER_NUM_WORKERS:-2}"
 REPORT_TO="${REPORT_TO:-tensorboard}"
@@ -42,7 +48,7 @@ accelerate launch main.py \
     --max_train_steps="$MAX_TRAIN_STEPS" \
     --checkpointing_period="$CHECKPOINTING_PERIOD" \
     --sample_period="$SAMPLE_PERIOD" \
-    --checkpoints_total_limit=4 \
+    --checkpoints_total_limit="$CHECKPOINTS_TOTAL_LIMIT" \
     --gradient_accumulation_steps="$GRADIENT_ACCUMULATION_STEPS" \
     --lr_scheduler="constant" \
     --learning_rate="$LEARNING_RATE" \
