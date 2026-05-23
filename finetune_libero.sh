@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+REQUIRED_CONDA_ENV="${RDT_CONDA_ENV:-rdt}"
+CURRENT_CONDA_ENV="${CONDA_DEFAULT_ENV:-}"
+if [ -z "$CURRENT_CONDA_ENV" ] && [ -n "${CONDA_PREFIX:-}" ]; then
+    CURRENT_CONDA_ENV="$(basename "$CONDA_PREFIX")"
+fi
+if [ "$CURRENT_CONDA_ENV" != "$REQUIRED_CONDA_ENV" ]; then
+    echo "finetune_libero.sh must run inside conda env '$REQUIRED_CONDA_ENV' (current: '${CURRENT_CONDA_ENV:-none}')." >&2
+    echo "Activate it with: conda activate $REQUIRED_CONDA_ENV" >&2
+    exit 2
+fi
+
 export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-0}"
 export NCCL_DEBUG="${NCCL_DEBUG:-INFO}"
 export NCCL_NVLS_ENABLE="${NCCL_NVLS_ENABLE:-0}"
@@ -18,7 +29,9 @@ export TEXT_ENCODER_NAME="${TEXT_ENCODER_NAME:-google/t5-v1_1-xxl}"
 export VISION_ENCODER_NAME="${VISION_ENCODER_NAME:-google/siglip-so400m-patch14-384}"
 export RDT_MODEL_NAME="${RDT_MODEL_NAME:-/mnt/data/hf_cache/hub/robotics-diffusion-transformer--rdt-1b}"
 export OUTPUT_DIR="${OUTPUT_DIR:-./checkpoints/rdt-libero-${RDT_LIBERO_SUITES}}"
-export CUTLASS_PATH="${CUTLASS_PATH:-/path/to/cutlass}"
+if [ -n "${CUTLASS_PATH:-}" ]; then
+    export CUTLASS_PATH
+fi
 export CFLAGS="${CFLAGS:--I/usr/include}"
 export LDFLAGS="${LDFLAGS:--L/usr/lib/x86_64-linux-gnu}"
 export WANDB_PROJECT="${WANDB_PROJECT:-robotics_diffusion_transformer_libero}"
