@@ -172,6 +172,7 @@ outs/
 
 # Checkpoints
 checkpoints/
+/checkpoints
 
 # VSC
 .vscode/
