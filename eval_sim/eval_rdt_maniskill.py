@@ -15,16 +15,17 @@ import cv2
 
 def parse_args(args=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("-e", "--env-id", type=str, default="PickCube-v1", help=f"Environment to run motion planning solver on. ")
+    parser.add_argument("-e", "--env-id", type=str, default="PushCube-v1", help=f"Environment to run motion planning solver on. ")
     parser.add_argument("-o", "--obs-mode", type=str, default="rgb", help="Observation mode to use. Usually this is kept as 'none' as observations are not necesary to be stored, they can be replayed later via the mani_skill.trajectory.replay_trajectory script.")
     parser.add_argument("-n", "--num-traj", type=int, default=25, help="Number of trajectories to test.")
     parser.add_argument("--only-count-success", action="store_true", help="If true, generates trajectories until num_traj of them are successful and only saves the successful trajectories/videos")
     parser.add_argument("--reward-mode", type=str)
-    parser.add_argument("-b", "--sim-backend", type=str, default="auto", help="Which simulation backend to use. Can be 'auto', 'cpu', 'gpu'")
+    parser.add_argument("-b", "--sim-backend", type=str, default="gpu", help="Which simulation backend to use. Can be 'auto', 'cpu', 'gpu'")
     parser.add_argument("--render-mode", type=str, default="rgb_array", help="can be 'sensors' or 'rgb_array' which only affect what is saved to videos")
     parser.add_argument("--shader", default="default", type=str, help="Change shader used for rendering. Default is 'default' which is very fast. Can also be 'rt' for ray tracing and generating photo-realistic renders. Can also be 'rt-fast' for a faster but lower quality ray-traced renderer")
     parser.add_argument("--num-procs", type=int, default=1, help="Number of processes to use to help parallelize the trajectory replay process. This uses CPU multiprocessing and only works with the CPU simulation backend at the moment.")
-    parser.add_argument("--pretrained_path", type=str, default=None, help="Path to the pretrained model")
+    parser.add_argument("--finetuned_path", type=str,
+                        default="/home/zhuoli/RoboticsDiffusionTransformer/mp_rank_00_model_states.pt", help="Path to the ManiSkill fine-tuned model")
     parser.add_argument("--random_seed", type=int, default=0, help="Random seed for the environment.")
     return parser.parse_args()
 
@@ -64,18 +65,20 @@ env = gym.make(
     sim_backend=args.sim_backend
 )
 
-config_path = 'configs/base.yaml'
+config_path = '/home/zhuoli/RoboticsDiffusionTransformer/configs/base.yaml'
 with open(config_path, "r") as fp:
     config = yaml.safe_load(fp)
 pretrained_text_encoder_name_or_path = "google/t5-v1_1-xxl"
 pretrained_vision_encoder_name_or_path = "google/siglip-so400m-patch14-384"
-pretrained_path = args.pretrained_path
+finetuned_path = args.finetuned_path
+pretrained_path = "/home/zhuoli/RoboticsDiffusionTransformer/google/rdt-1b/pytorch_model.bin"
 policy = create_model(
     args=config, 
     dtype=torch.bfloat16,
-    pretrained=pretrained_path,
+    pretrained=finetuned_path,
     pretrained_text_encoder_name_or_path=pretrained_text_encoder_name_or_path,
-    pretrained_vision_encoder_name_or_path=pretrained_vision_encoder_name_or_path
+    pretrained_vision_encoder_name_or_path=pretrained_vision_encoder_name_or_path,
+    use_diffusion_es=True,
 )
 
 if os.path.exists(f'text_embed_{env_id}.pt'):
@@ -86,9 +89,13 @@ else:
 
 MAX_EPISODE_STEPS = 400 
 total_episodes = args.num_traj  
-success_count = 0  
+success_count = 0
 
+first_success_saved = False
 base_seed = 20241201
+save_dir = "videos"
+os.makedirs(save_dir, exist_ok=True)
+
 import tqdm
 for episode in tqdm.trange(total_episodes):
     obs_window = deque(maxlen=2)
@@ -114,9 +121,10 @@ for episode in tqdm.trange(total_episodes):
             image_arrs.append(None)
         images = [Image.fromarray(arr) if arr is not None else None
                   for arr in image_arrs]
-        actions = policy.step(proprio, images, text_embed).squeeze(0).cpu().numpy()
+        # actions = policy.step(proprio, images, text_embed, vis=False).squeeze(0).cpu().numpy()
+        actions = policy.step(proprio, images, text_embed, vis=True)[0].cpu().numpy()
         # Take 8 steps since RDT is trained to predict interpolated 64 steps(actual 14 steps)
-        actions = actions[::4, :]
+        # actions = actions[::4, :]
         for idx in range(actions.shape[0]):
             action = actions[idx]
             obs, reward, terminated, truncated, info = env.step(action)
@@ -130,8 +138,39 @@ for episode in tqdm.trange(total_episodes):
                 if info['success']:
                     success_count += 1
                     done = True
-                    break 
+
+                    # saving the first success gif
+                    if not first_success_saved:
+                        gif_path = os.path.join(save_dir, f"{env_id}_first_success_ED.gif")
+                        gif_frames = [Image.fromarray(frame) for frame in video_frames]
+                        gif_frames[0].save(
+                            gif_path,
+                            format="GIF",
+                            save_all=True,
+                            append_images=gif_frames[1:],
+                            duration=100,  # milliseconds per frame
+                            loop=0
+                        )
+                        print(f"Saving GIF: {gif_path}")
+                        first_success_saved = True
+
+                    break
+
+                elif global_steps == MAX_EPISODE_STEPS-1:
+                    gif_path = os.path.join(save_dir, f"{env_id}_last_execution_ED.gif")
+                    gif_frames = [Image.fromarray(frame) for frame in video_frames]
+                    gif_frames[0].save(
+                        gif_path,
+                        format="GIF",
+                        save_all=True,
+                        append_images=gif_frames[1:],
+                        duration=100,  # milliseconds per frame
+                        loop=0
+                    )
+                    print(f"Saving GIF: {gif_path}")
     print(f"Trial {episode+1} finished, success: {info['success']}, steps: {global_steps}")
+
+
 
 success_rate = success_count / total_episodes * 100
 print(f"Success rate: {success_rate}%")

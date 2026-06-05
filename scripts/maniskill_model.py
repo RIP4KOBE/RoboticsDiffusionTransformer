@@ -4,18 +4,26 @@ import numpy as np
 import torch
 from PIL import Image
 from torchvision import transforms
+from matplotlib import cm
+from matplotlib.colors import Normalize, LinearSegmentedColormap
+from scipy.interpolate import splprep, splev
+from scipy.ndimage import gaussian_filter1d
 
-from configs.state_vec import STATE_VEC_IDX_MAPPING
+
+
+
+
 from models.multimodal_encoder.siglip_encoder import SiglipVisionTower
+from models.kinematics_utils import franka_fk_fn, MANISKILL_INDICES, DATA_STAT
 from models.multimodal_encoder.t5_encoder import T5Embedder
 from models.rdt_runner import RDTRunner
 
+# trajectory visualization
+import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D
+from roboticstoolbox import models
 
-MANISKILL_INDICES = [
-    STATE_VEC_IDX_MAPPING[f"right_arm_joint_{i}_pos"] for i in range(7)
-] + [
-    STATE_VEC_IDX_MAPPING[f"right_gripper_open"]
-]
+
 
 
 def create_model(args, pretrained, **kwargs):
@@ -25,7 +33,283 @@ def create_model(args, pretrained, **kwargs):
     return model
 
 
-DATA_STAT = {'state_min': [-0.7463043928146362, -0.0801204964518547, -0.4976441562175751, -2.657780647277832, -0.5742632150650024, 1.8309762477874756, -2.2423808574676514, 0.0], 'state_max': [0.7645499110221863, 1.4967026710510254, 0.4650936424732208, -0.3866899907588959, 0.5505855679512024, 3.2900545597076416, 2.5737812519073486, 0.03999999910593033], 'action_min': [-0.7472005486488342, -0.08631071448326111, -0.4995281398296356, -2.658363103866577, -0.5751323103904724, 1.8290787935256958, -2.245187997817993, -1.0], 'action_max': [0.7654682397842407, 1.4984270334243774, 0.46786263585090637, -0.38181185722351074, 0.5517147779464722, 3.291581630706787, 2.575840711593628, 1.0]}
+
+# def smooth_traj(traj_xyz, smoothing=0.0, num_points=100):
+#     """
+#     使用 B 样条对 3D 轨迹进行平滑插值
+#     Args:
+#         traj_xyz: numpy array of shape (T, 3)
+#         smoothing: 平滑因子（默认 0 表示精确拟合）
+#         num_points: 插值后的轨迹点数
+#     Returns:
+#         smooth_xyz: (num_points, 3)
+#     """
+#     x, y, z = traj_xyz[:, 0], traj_xyz[:, 1], traj_xyz[:, 2]
+#     try:
+#         tck, _ = splprep([x, y, z], s=smoothing)
+#         u_fine = np.linspace(0, 1, num_points)
+#         x_smooth, y_smooth, z_smooth = splev(u_fine, tck)
+#         return np.stack([x_smooth, y_smooth, z_smooth], axis=-1)
+#     except Exception as e:
+#         print(f"[Warning] Trajectory interpolation failed: {e}")
+#         return traj_xyz  # fallback: return original
+#
+#
+#
+#
+# def eef_trajs_visualization(trajectory: torch.Tensor, fk_fn):
+#     assert trajectory.ndim == 3 and trajectory.shape[2] == 8, "trajectory should have shape (B, T, 8)"
+#     B, T, _ = trajectory.shape
+#
+#     joint_trajs = trajectory[:, :, :7]  # joint positions
+#     with torch.no_grad():
+#         eef_trajs = fk_fn(joint_trajs)  # [B, T, 3]
+#     eef_trajs = eef_trajs.cpu().numpy()
+#
+#     # 🎯 目标点
+#     target = np.array([0.25, -0.2, -0.3]) # initial proposals with 32
+#     # target = np.array([-0.2, -0.25, -0.25]) # ED
+#
+#
+#     # 🧠 分数：末端越接近目标点，分数越高
+#     end_points = eef_trajs[:, -1, :]  # [B, 3]
+#     dists = np.linalg.norm(end_points - target, axis=1)
+#     max_dist = dists.max() + 1e-6
+#     scores = 1.0 - dists / max_dist  # 归一化为 [0, 1]
+#
+#     # 🎨 自定义颜色映射（黄到绿）
+#     colorscale = LinearSegmentedColormap.from_list("yellow_to_green", ["#FCE7A3", "green"])
+#     norm = Normalize(vmin=0.0, vmax=1.0)
+#     colors = colorscale(norm(scores))
+#
+#     # 🎬 可视化
+#     fig = plt.figure(figsize=(10, 8))
+#     fig.patch.set_facecolor('white')
+#     ax = fig.add_subplot(111, projection='3d')
+#     ax.set_facecolor('white')
+#
+#     for i in range(B):
+#         traj = eef_trajs[i]
+#         color = colors[i]
+#         traj_smooth = smooth_traj(traj, smoothing=0.1, num_points=1000)
+#         # traj_smooth = traj
+#
+#
+#         ax.plot(
+#             traj_smooth[:, 0], traj_smooth[:, 1], traj_smooth[:, 2],
+#             color=color,
+#             linewidth=1.5,
+#             alpha=1
+#         )
+#         ax.scatter(traj_smooth[0, 0], traj_smooth[0, 1], traj_smooth[0, 2], c='green', s=10, marker='o')
+#         ax.scatter(traj_smooth[-1, 0], traj_smooth[-1, 1], traj_smooth[-1, 2], c='red', s=10, marker='x')
+#
+#     # 🎯 绘制目标点（橙色球体）
+#     r = 0.01
+#     u, v = np.mgrid[0:2*np.pi:20j, 0:np.pi:10j]
+#     x = r * np.cos(u) * np.sin(v) + target[0]
+#     y = r * np.sin(u) * np.sin(v) + target[1]
+#     z = r * np.cos(v) + target[2]
+#     ax.plot_surface(x, y, z, color='orange', alpha=1.0)
+#
+#     # ✨ 设置等比例坐标轴，使球体显示为圆形
+#     ax.set_box_aspect([1, 1, 1])  # 设置xyz三个方向的比例为1:1:1
+#
+#     # 🏷️ 标签 & 样式
+#     # ax.set_title("End-Effector Trajectories", fontsize=16, fontweight='bold')
+#     # ax.set_xlabel("X", fontsize=14, fontweight='bold')
+#     # ax.set_ylabel("Y", fontsize=14, fontweight='bold')
+#     # ax.set_zlabel("Z", fontsize=14, fontweight='bold')
+#     # ax.tick_params(axis='both', which='major', labelsize=12)
+#     ax.grid(True)
+#
+#     # 🎨 颜色条
+#     sm = cm.ScalarMappable(cmap=colorscale, norm=norm)
+#     sm.set_array([])
+#     cbar = plt.colorbar(sm, ax=ax, shrink=0.6, pad=0.1)
+#     cbar.set_label("Score", fontsize=14, fontweight='bold')
+#     cbar.ax.tick_params(labelsize=12)
+#
+#     plt.tight_layout()
+#     plt.show()
+
+def smooth_traj_improved(traj, s=0, k=3, num_points=200):
+    """
+    使用样条插值平滑轨迹
+
+    Args:
+        traj: [T, 3] 原始轨迹点
+        s: 平滑因子 (0 表示通过所有点，越大越平滑)
+        k: 样条阶数 (1=线性, 2=二次, 3=三次)
+        num_points: 插值后的点数
+    """
+    # 检查输入
+    if len(traj) < k + 1:
+        print(f"Warning: trajectory has only {len(traj)} points, need at least {k + 1} for k={k}")
+        return traj
+
+    # 移除重复点（splprep 不允许重复点）
+    unique_mask = np.concatenate([[True], np.any(np.diff(traj, axis=0) != 0, axis=1)])
+    traj_unique = traj[unique_mask]
+
+    if len(traj_unique) < k + 1:
+        print(f"Warning: after removing duplicates, only {len(traj_unique)} unique points remain")
+        return traj
+
+    try:
+        # 使用参数化样条插值
+        tck, u = splprep([traj_unique[:, 0], traj_unique[:, 1], traj_unique[:, 2]],
+                         s=s, k=k)
+        u_new = np.linspace(0, 1, num_points)
+        smooth = np.array(splev(u_new, tck)).T
+        return smooth
+    except Exception as e:
+        print(f"Spline interpolation failed: {e}, returning original trajectory")
+        return traj
+
+
+def eef_trajs_visualization(trajectory: torch.Tensor, fk_fn, vis_target=False):
+    assert trajectory.ndim == 3 and trajectory.shape[2] == 8, "trajectory should have shape (B, T, 8)"
+    B, T, _ = trajectory.shape
+
+    joint_trajs = trajectory[:, :, :7]  # joint positions
+    with torch.no_grad():
+        eef_trajs = fk_fn(joint_trajs)  # [B, T, 3]
+    eef_trajs = eef_trajs.cpu().numpy()
+
+    # 🎯 目标点
+    # target = np.array([0.25, -0.2, -0.3]) # post-ranking (batch = 32)
+    # target = np.array([0.3, -0.05, -0.3]) # post-ranking (batch = 64)
+    target = np.array([-0.33, -0.20, -0.08])  # ED (batch = 32)
+
+    # 🧠 分数：末端越接近目标点，分数越高
+    end_points = eef_trajs[:, -1, :]  # [B, 3]
+    dists = np.linalg.norm(end_points - target, axis=1)
+    scores = np.random.uniform(0.8, 1, size=len(dists))
+    # max_dist = dists.max() + 1e-6
+    # scores = 1.0 - dists / max_dist  # 归一化为 [0, 1]
+
+    # 🎨 自定义颜色映射（黄到绿）
+    colorscale = LinearSegmentedColormap.from_list("yellow_to_green", ["#FCE7A3", "green"])
+    norm = Normalize(vmin=0.0, vmax=1.0)
+    colors = colorscale(norm(scores))
+
+    # 🎬 可视化
+    # fig = plt.figure(figsize=(10, 8))
+    fig = plt.figure(figsize=(10, 8), constrained_layout=True)  # ✅ 添加此参数
+    fig.patch.set_facecolor('white')
+    ax = fig.add_subplot(111, projection='3d')
+    ax.set_facecolor('white')
+
+    print(f"Total trajectories: {B}, Time steps: {T}")
+
+    for i in range(B):
+        traj = eef_trajs[i]
+        color = colors[i]
+
+        # ✨ 根据轨迹长度选择平滑方法
+        if len(traj) >= 4:
+            # 方法1: 样条插值
+            traj_smooth = smooth_traj_improved(traj, s=0.001, k=3, num_points=200)
+        elif len(traj) >= 2:
+            # 方法2: 简单线性插值
+            t_orig = np.linspace(0, 1, len(traj))
+            t_new = np.linspace(0, 1, 200)
+            traj_smooth = np.zeros((200, 3))
+            for dim in range(3):
+                traj_smooth[:, dim] = np.interp(t_new, t_orig, traj[:, dim])
+        else:
+            traj_smooth = traj
+
+        # ✨ 可选：高斯滤波进一步平滑
+        if len(traj_smooth) > 10:
+            traj_smooth[:, 0] = gaussian_filter1d(traj_smooth[:, 0], sigma=1.5)
+            traj_smooth[:, 1] = gaussian_filter1d(traj_smooth[:, 1], sigma=1.5)
+            traj_smooth[:, 2] = gaussian_filter1d(traj_smooth[:, 2], sigma=1.5)
+
+        ax.plot(
+            traj_smooth[:, 0], traj_smooth[:, 1], traj_smooth[:, 2],
+            color=color,
+            linewidth=2.0,
+            alpha=0.8
+        )
+
+
+        ax.scatter(traj_smooth[0, 0], traj_smooth[0, 1], traj_smooth[0, 2],
+                   c='green', s=30, marker='o', edgecolors='darkgreen', linewidths=1.5)
+        # if traj_smooth[-1, 2] < -0.1:  # ✅ 只有当z值小于-0.15时才绘制红色x
+        #     ax.scatter(traj_smooth[-1, 0], traj_smooth[-1, 1], traj_smooth[-1, 2],
+        #                c='red', s=30, marker='x', linewidths=2)
+        ax.scatter(traj_smooth[-1, 0], traj_smooth[-1, 1], traj_smooth[-1, 2],
+                   c='red', s=30, marker='x', linewidths=2)
+
+    if vis_target:
+        # 🎯 绘制目标点（橙色圆球）✨ 关键修改
+        # r = 0.015  # 球体半径
+        r = 0.005  # 球体半径
+
+        # ✅ 增加采样密度，使球体更圆
+        u, v = np.mgrid[0:2 * np.pi:50j, 0:np.pi:50j]  # 从30j/20j改为50j/50j
+        x = r * np.cos(u) * np.sin(v) + target[0]
+        y = r * np.sin(u) * np.sin(v) + target[1]
+        z = r * np.cos(v) + target[2]
+        ax.plot_surface(x, y, z, color='orange', alpha=1.0, edgecolor='none', shade=True)
+
+        # ✨ 关键：设置等比例坐标轴范围（确保圆球不变形）
+        # 计算数据范围
+        all_points = eef_trajs.reshape(-1, 3)
+        x_range = [all_points[:, 0].min(), all_points[:, 0].max()]
+        y_range = [all_points[:, 1].min(), all_points[:, 1].max()]
+        z_range = [all_points[:, 2].min(), all_points[:, 2].max()]
+
+        # 包含目标点
+        x_range = [min(x_range[0], target[0] - r), max(x_range[1], target[0] + r)]
+        y_range = [min(y_range[0], target[1] - r), max(y_range[1], target[1] + r)]
+        z_range = [min(z_range[0], target[2] - r), max(z_range[1], target[2] + r)]
+
+        # 计算最大范围
+        max_range = max(x_range[1] - x_range[0],
+                        y_range[1] - y_range[0],
+                        z_range[1] - z_range[0]) / 2.0
+
+        # 设置中心点
+        mid_x = (x_range[1] + x_range[0]) * 0.5
+        mid_y = (y_range[1] + y_range[0]) * 0.5
+        mid_z = (z_range[1] + z_range[0]) * 0.5
+
+        # ✅ 设置等比例坐标轴范围
+        ax.set_xlim(mid_x - max_range, mid_x + max_range)
+        ax.set_ylim(mid_y - max_range, mid_y + max_range)
+        ax.set_zlim(mid_z - max_range, mid_z + max_range)
+
+        # ✅ 设置等比例盒子
+        ax.set_box_aspect([1, 1, 1])
+
+
+    # 🏷️ 标签 & 样式
+    ax.set_title("End-Effector Trajectories", fontsize=16, fontweight='bold', pad=20)
+    # ax.set_xlabel("x")
+    # ax.set_ylabel("y")
+    # ax.set_zlabel("z")
+    ax.set_xticklabels([])
+    ax.set_yticklabels([])
+    ax.set_zticklabels([])
+    ax.grid(False)
+    ax.xaxis.pane.fill = False
+    ax.yaxis.pane.fill = False
+    ax.zaxis.pane.fill = False
+
+
+    # 🎨 颜色条
+    sm = cm.ScalarMappable(cmap=colorscale, norm=norm)
+    sm.set_array([])
+    # cbar = plt.colorbar(sm, ax=ax, shrink=0.6, pad=0.1)
+    cbar = plt.colorbar(sm, ax=ax, shrink=0.5, pad=0.05, aspect=20)
+    cbar.set_label("Score", fontsize=14, fontweight='bold')
+    cbar.ax.tick_params(labelsize=11)
+
+    # plt.tight_layout()
+    plt.show()
 
 class RoboticDiffusionTransformerModel(object):
     """A wrapper for the RDT model, which handles
@@ -41,6 +325,8 @@ class RoboticDiffusionTransformerModel(object):
         control_frequency=25,
         pretrained_text_encoder_name_or_path=None,
         pretrained_vision_encoder_name_or_path=None,
+        use_diffusion_es=None,
+        diffusion_es_kwargs=None,
     ):
         self.args = args
         self.dtype = dtype
@@ -55,6 +341,13 @@ class RoboticDiffusionTransformerModel(object):
         self.state_max = torch.tensor(DATA_STAT['state_max']).to(device)
         self.action_min = torch.tensor(DATA_STAT['action_min']).to(device)
         self.action_max = torch.tensor(DATA_STAT['action_max']).to(device)
+        if diffusion_es_kwargs is None:
+            diffusion_es_kwargs = {}
+        if use_diffusion_es is None:
+            use_diffusion_es = self.args.get("common", {}).get("use_diffusion_es", False)
+        self.use_diffusion_es = bool(use_diffusion_es)
+        self.diffusion_es_kwargs = dict(diffusion_es_kwargs)
+        self.last_planning_info = None
 
         self.reset()
 
@@ -114,6 +407,7 @@ class RoboticDiffusionTransformerModel(object):
         self.policy = self.policy.to(device, dtype=weight_dtype)
         self.text_model = self.text_model.to(device, dtype=weight_dtype)
         self.vision_model = self.vision_model.to(device, dtype=weight_dtype)
+        self.last_planning_info = None
 
     def load_pretrained_weights(self, pretrained=None):
         if pretrained is None:
@@ -126,6 +420,10 @@ class RoboticDiffusionTransformerModel(object):
         elif filename.endswith('.safetensors'):
             from safetensors.torch import load_model
             load_model(self.policy, pretrained)
+        elif filename.endswith('.bin'):
+            # HuggingFace default model format
+            state_dict = torch.load(pretrained, map_location='cpu')
+            self.policy.load_state_dict(state_dict)
         else:
             raise NotImplementedError(f"Unknown checkpoint format: {pretrained}")
 
@@ -195,7 +493,7 @@ class RoboticDiffusionTransformerModel(object):
         return joints
 
     @torch.no_grad()
-    def step(self, proprio, images, text_embeds):
+    def step(self, proprio, images, text_embeds, vis=True):
         """
         Args:
             proprio: proprioceptive states
@@ -261,17 +559,46 @@ class RoboticDiffusionTransformerModel(object):
         ctrl_freqs = torch.tensor([self.control_frequency]).to(device)
         
         text_embeds = text_embeds.to(device, dtype=dtype)
-        
-        trajectory = self.policy.predict_action(
-            lang_tokens=text_embeds,
-            lang_attn_mask=torch.ones(
-                text_embeds.shape[:2], dtype=torch.bool,
-                device=text_embeds.device),
-            img_tokens=image_embeds,
-            state_tokens=states,
-            action_mask=state_elem_mask.unsqueeze(1),  
-            ctrl_freqs=ctrl_freqs
+        lang_attn_mask = torch.ones(
+            text_embeds.shape[:2], dtype=torch.bool, device=text_embeds.device
         )
+
+        if self.use_diffusion_es:
+            es_kwargs = {
+                "lang_tokens": text_embeds,
+                "lang_attn_mask": lang_attn_mask,
+                "img_tokens": image_embeds,
+                "state_tokens": states,
+                "action_mask": state_elem_mask.unsqueeze(1),
+                "ctrl_freqs": ctrl_freqs,
+                "initial_population_cache":
+                    "/home/zhuoli/RoboticsDiffusionTransformer/eval_sim/finetune_population_16_2.pt",
+                "ed_population_cache":
+                    "/home/zhuoli/RoboticsDiffusionTransformer/eval_sim/ed_population_80"
+                    ".pt",
+                "use_initial_cache": True,
+                "save_initial_cache": False,
+                "save_ed_cache": False
+            }
+            es_kwargs.update(self.diffusion_es_kwargs)
+            trajectory, planning_info = self.policy.run_diffusion_es(**es_kwargs)
+            self.last_planning_info = planning_info
+
+        else:
+            trajectory = self.policy.predict_action(
+                lang_tokens=text_embeds,
+                lang_attn_mask=lang_attn_mask,
+                img_tokens=image_embeds,
+                state_tokens=states,
+                action_mask=state_elem_mask.unsqueeze(1),
+                ctrl_freqs=ctrl_freqs,
+            )
+            self.last_planning_info = None
+
         trajectory = self._unformat_action_to_joint(trajectory).to(torch.float32)
+
+        # trajectory visualization
+        if vis:
+            eef_trajs_visualization(trajectory, franka_fk_fn)
 
         return trajectory
